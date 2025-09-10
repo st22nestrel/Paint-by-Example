@@ -1,0 +1,25 @@
+# PyTorch and torchvision will be installed separately via setup_env.sh with CUDA 12.8 support
+numpy>=1.24.0,<2.0.0
+albumentations>=0.5.2
+diffusers>=0.25.0
+# Set BEZIER_IGNORE_VERSION_CHECK=1 to install on Python versions > 3.12
+bezier>=2023.7.28
+opencv-python>=4.8.0
+pudb>=2022.1.0
+invisible-watermark>=0.2.0
+imageio>=2.31.0
+imageio-ffmpeg>=0.4.8
+pytorch-lightning>=2.2.0
+omegaconf>=2.3.0
+test-tube>=0.7.5
+streamlit>=1.29.0
+einops>=0.7.0
+torch-fidelity>=0.3.0
+transformers>=4.36.0
+torchmetrics>=1.2.0
+kornia>=0.7.0
+packaging>=23.2
+tqdm>=4.66.0
+setuptools>=69.0.0
+wheel>=0.42.0
+omegaconf

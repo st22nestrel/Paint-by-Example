@@ -11,7 +11,7 @@ from einops import rearrange
 from torchvision.utils import make_grid
 import time
 from pytorch_lightning import seed_everything
-from torch import autocast
+from torch.cuda.amp import autocast
 from contextlib import contextmanager, nullcontext
 import torchvision
 from ldm.util import instantiate_from_config
@@ -290,14 +290,14 @@ def main():
     base_count = len(os.listdir(sample_path))
     grid_count = len(os.listdir(outpath)) - 1
 
- 
+
 
     test_dataset=COCOImageDataset(test_bench_dir='test_bench')
-    test_dataloader= torch.utils.data.DataLoader(test_dataset, 
-                                        batch_size=batch_size, 
-                                        num_workers=4, 
-                                        pin_memory=True, 
-                                        shuffle=False,#sampler=train_sampler, 
+    test_dataloader= torch.utils.data.DataLoader(test_dataset,
+                                        batch_size=batch_size,
+                                        num_workers=4,
+                                        pin_memory=True,
+                                        shuffle=False,#sampler=train_sampler,
                                         drop_last=True)
 
 
@@ -359,7 +359,7 @@ def main():
 
                     if not opt.skip_save:
                         for i,x_sample in enumerate(x_checked_image_torch):
-                            
+
 
                             all_img=[]
                             all_img.append(un_norm(test_batch[i]).cpu())
@@ -373,14 +373,14 @@ def main():
                             grid = 255. * rearrange(grid, 'c h w -> h w c').cpu().numpy()
                             img = Image.fromarray(grid.astype(np.uint8))
                             img.save(os.path.join(grid_path, 'grid-'+segment_id_batch[i]+'.png'))
-                            
+
 
 
 
                             x_sample = 255. * rearrange(x_sample.cpu().numpy(), 'c h w -> h w c')
                             img = Image.fromarray(x_sample.astype(np.uint8))
                             img.save(os.path.join(result_path, segment_id_batch[i]+".png"))
-                            
+
                             mask_save=255.*rearrange(un_norm(inpaint_mask[i]).cpu(), 'c h w -> h w c').numpy()
                             mask_save= cv2.cvtColor(mask_save,cv2.COLOR_GRAY2RGB)
                             mask_save = Image.fromarray(mask_save.astype(np.uint8))

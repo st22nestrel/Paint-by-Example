@@ -11,7 +11,7 @@ from einops import rearrange
 from torchvision.utils import make_grid
 import time
 from pytorch_lightning import seed_everything
-from torch import autocast
+from torch.cuda.amp import autocast
 from contextlib import contextmanager, nullcontext
 import torchvision
 from ldm.util import instantiate_from_config
@@ -22,6 +22,8 @@ from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionS
 from transformers import AutoFeatureExtractor
 import clip
 from torchvision.transforms import Resize
+import traceback
+
 wm = "Paint-by-Example"
 wm_encoder = WatermarkEncoder()
 wm_encoder.set_watermark('bytes', wm.encode('utf-8'))
@@ -263,144 +265,166 @@ def main():
         help="evaluate at this precision",
         default=""
     )
+    parser.add_argument(
+        "--verbose",
+        action='store_true',
+        help="print extra debugging information",
+    )
     opt = parser.parse_args()
 
+    if opt.verbose:
+        print(f"PyTorch version: {torch.__version__}")
+        print(f"CUDA available: {torch.cuda.is_available()}")
+        if torch.cuda.is_available():
+            print(f"CUDA version: {torch.version.cuda}")
+            print(f"Device count: {torch.cuda.device_count()}")
+            print(f"Current device: {torch.cuda.current_device()}")
+            print(f"Device name: {torch.cuda.get_device_name(0)}")
 
-    seed_everything(opt.seed)
+    try:
+        seed_everything(opt.seed)
 
-    config = OmegaConf.load(f"{opt.config}")
-    model = load_model_from_config(config, f"{opt.ckpt}")
+        config = OmegaConf.load(f"{opt.config}")
+        model = load_model_from_config(config, f"{opt.ckpt}")
 
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    model = model.to(device)
+        device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+        model = model.to(device)
 
-    if opt.plms:
-        sampler = PLMSSampler(model)
-    else:
-        sampler = DDIMSampler(model)
+        if opt.plms:
+            sampler = PLMSSampler(model)
+        else:
+            sampler = DDIMSampler(model)
 
-    os.makedirs(opt.outdir, exist_ok=True)
-    outpath = opt.outdir
-
-
-    batch_size = opt.n_samples
-    n_rows = opt.n_rows if opt.n_rows > 0 else batch_size
-
-    sample_path = os.path.join(outpath, "source")
-    result_path = os.path.join(outpath, "results")
-    grid_path=os.path.join(outpath, "grid")
-    os.makedirs(sample_path, exist_ok=True)
-    os.makedirs(result_path, exist_ok=True)
-    os.makedirs(grid_path, exist_ok=True)
-  
-
-    start_code = None
-    if opt.fixed_code:
-        start_code = torch.randn([opt.n_samples, opt.C, opt.H // opt.f, opt.W // opt.f], device=device)
-
-    precision_scope = autocast if opt.precision=="autocast" else nullcontext
-    with torch.no_grad():
-        with precision_scope("cuda"):
-            with model.ema_scope():
-                filename=os.path.basename(opt.image_path)
-                img_p = Image.open(opt.image_path).convert("RGB")
-                image_tensor = get_tensor()(img_p)
-                image_tensor = image_tensor.unsqueeze(0)
-                ref_p = Image.open(opt.reference_path).convert("RGB").resize((224,224))
-                ref_tensor=get_tensor_clip()(ref_p)
-                ref_tensor = ref_tensor.unsqueeze(0)
-                mask=Image.open(opt.mask_path).convert("L")
-                mask = np.array(mask)[None,None]
-                mask = 1 - mask.astype(np.float32)/255.0
-                mask[mask < 0.5] = 0
-                mask[mask >= 0.5] = 1
-                mask_tensor = torch.from_numpy(mask)
-                inpaint_image = image_tensor*mask_tensor
-                test_model_kwargs={}
-                test_model_kwargs['inpaint_mask']=mask_tensor.to(device)
-                test_model_kwargs['inpaint_image']=inpaint_image.to(device)
-                ref_tensor=ref_tensor.to(device)
-                uc = None
-                if opt.scale != 1.0:
-                    uc = model.learnable_vector
-                c = model.get_learned_conditioning(ref_tensor.to(torch.float16))
-                c = model.proj_out(c)
-                inpaint_mask=test_model_kwargs['inpaint_mask']
-                z_inpaint = model.encode_first_stage(test_model_kwargs['inpaint_image'])
-                z_inpaint = model.get_first_stage_encoding(z_inpaint).detach()
-                test_model_kwargs['inpaint_image']=z_inpaint
-                test_model_kwargs['inpaint_mask']=Resize([z_inpaint.shape[-2],z_inpaint.shape[-1]])(test_model_kwargs['inpaint_mask'])
-
-                shape = [opt.C, opt.H // opt.f, opt.W // opt.f]
-                samples_ddim, _ = sampler.sample(S=opt.ddim_steps,
-                                                    conditioning=c,
-                                                    batch_size=opt.n_samples,
-                                                    shape=shape,
-                                                    verbose=False,
-                                                    unconditional_guidance_scale=opt.scale,
-                                                    unconditional_conditioning=uc,
-                                                    eta=opt.ddim_eta,
-                                                    x_T=start_code,
-                                                    test_model_kwargs=test_model_kwargs)
-
-                x_samples_ddim = model.decode_first_stage(samples_ddim)
-                x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
-                x_samples_ddim = x_samples_ddim.cpu().permute(0, 2, 3, 1).numpy()
-
-                x_checked_image, has_nsfw_concept = check_safety(x_samples_ddim)
-                x_checked_image=x_samples_ddim
-                x_checked_image_torch = torch.from_numpy(x_checked_image).permute(0, 3, 1, 2)
-
-                def un_norm(x):
-                    return (x+1.0)/2.0
-                def un_norm_clip(x):
-                    x[0,:,:] = x[0,:,:] * 0.26862954 + 0.48145466
-                    x[1,:,:] = x[1,:,:] * 0.26130258 + 0.4578275
-                    x[2,:,:] = x[2,:,:] * 0.27577711 + 0.40821073
-                    return x
-
-                if not opt.skip_save:
-                    for i,x_sample in enumerate(x_checked_image_torch):
-                        
-
-                        all_img=[]
-                        all_img.append(un_norm(image_tensor[i]).cpu())
-                        all_img.append(un_norm(inpaint_image[i]).cpu())
-                        ref_img=ref_tensor
-                        ref_img=Resize([opt.H, opt.W])(ref_img)
-                        all_img.append(un_norm_clip(ref_img[i]).cpu())
-                        all_img.append(x_sample)
-                        grid = torch.stack(all_img, 0)
-                        grid = make_grid(grid)
-                        grid = 255. * rearrange(grid, 'c h w -> h w c').cpu().numpy()
-                        img = Image.fromarray(grid.astype(np.uint8))
-                        img = put_watermark(img, wm_encoder)
-                        img.save(os.path.join(grid_path, 'grid-'+filename[:-4]+'_'+str(opt.seed)+'.png'))
-                        
+        os.makedirs(opt.outdir, exist_ok=True)
+        outpath = opt.outdir
 
 
-                        x_sample = 255. * rearrange(x_sample.cpu().numpy(), 'c h w -> h w c')
-                        img = Image.fromarray(x_sample.astype(np.uint8))
-                        img = put_watermark(img, wm_encoder)
-                        img.save(os.path.join(result_path, filename[:-4]+'_'+str(opt.seed)+".png"))
-                        
-                        mask_save=255.*rearrange(un_norm(inpaint_mask[i]).cpu(), 'c h w -> h w c').numpy()
-                        mask_save= cv2.cvtColor(mask_save,cv2.COLOR_GRAY2RGB)
-                        mask_save = Image.fromarray(mask_save.astype(np.uint8))
-                        mask_save.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_mask.png"))
-                        GT_img=255.*rearrange(all_img[0], 'c h w -> h w c').numpy()
-                        GT_img = Image.fromarray(GT_img.astype(np.uint8))
-                        GT_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_GT.png"))
-                        inpaint_img=255.*rearrange(all_img[1], 'c h w -> h w c').numpy()
-                        inpaint_img = Image.fromarray(inpaint_img.astype(np.uint8))
-                        inpaint_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_inpaint.png"))
-                        ref_img=255.*rearrange(all_img[2], 'c h w -> h w c').numpy()
-                        ref_img = Image.fromarray(ref_img.astype(np.uint8))
-                        ref_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_ref.png"))
+        batch_size = opt.n_samples
+        n_rows = opt.n_rows if opt.n_rows > 0 else batch_size
 
-    print(f"Your samples are ready and waiting for you here: \n{outpath} \n"
-          f" \nEnjoy.")
+        sample_path = os.path.join(outpath, "source")
+        result_path = os.path.join(outpath, "results")
+        grid_path=os.path.join(outpath, "grid")
+        os.makedirs(sample_path, exist_ok=True)
+        os.makedirs(result_path, exist_ok=True)
+        os.makedirs(grid_path, exist_ok=True)
+
+
+        start_code = None
+        if opt.fixed_code:
+            start_code = torch.randn([opt.n_samples, opt.C, opt.H // opt.f, opt.W // opt.f], device=device)
+
+        precision_scope = autocast if opt.precision=="autocast" else nullcontext
+        with torch.no_grad():
+            with precision_scope("cuda"):
+                with model.ema_scope():
+                    filename=os.path.basename(opt.image_path)
+                    img_p = Image.open(opt.image_path).convert("RGB")
+                    image_tensor = get_tensor()(img_p)
+                    image_tensor = image_tensor.unsqueeze(0)
+                    ref_p = Image.open(opt.reference_path).convert("RGB").resize((224,224))
+                    ref_tensor=get_tensor_clip()(ref_p)
+                    ref_tensor = ref_tensor.unsqueeze(0)
+                    mask=Image.open(opt.mask_path).convert("L")
+                    mask = np.array(mask)[None,None]
+                    mask = 1 - mask.astype(np.float32)/255.0
+                    mask[mask < 0.5] = 0
+                    mask[mask >= 0.5] = 1
+                    mask_tensor = torch.from_numpy(mask)
+                    inpaint_image = image_tensor*mask_tensor
+                    test_model_kwargs={}
+                    test_model_kwargs['inpaint_mask']=mask_tensor.to(device)
+                    test_model_kwargs['inpaint_image']=inpaint_image.to(device)
+                    ref_tensor=ref_tensor.to(device)
+                    uc = None
+                    if opt.scale != 1.0:
+                        uc = model.learnable_vector
+                    c = model.get_learned_conditioning(ref_tensor.to(torch.float16))
+                    c = model.proj_out(c)
+                    inpaint_mask=test_model_kwargs['inpaint_mask']
+                    z_inpaint = model.encode_first_stage(test_model_kwargs['inpaint_image'])
+                    z_inpaint = model.get_first_stage_encoding(z_inpaint).detach()
+                    test_model_kwargs['inpaint_image']=z_inpaint
+                    test_model_kwargs['inpaint_mask']=Resize([z_inpaint.shape[-2],z_inpaint.shape[-1]])(test_model_kwargs['inpaint_mask'])
+
+                    shape = [opt.C, opt.H // opt.f, opt.W // opt.f]
+                    samples_ddim, _ = sampler.sample(S=opt.ddim_steps,
+                                                        conditioning=c,
+                                                        batch_size=opt.n_samples,
+                                                        shape=shape,
+                                                        verbose=False,
+                                                        unconditional_guidance_scale=opt.scale,
+                                                        unconditional_conditioning=uc,
+                                                        eta=opt.ddim_eta,
+                                                        x_T=start_code,
+                                                        test_model_kwargs=test_model_kwargs)
+
+                    x_samples_ddim = model.decode_first_stage(samples_ddim)
+                    x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
+                    x_samples_ddim = x_samples_ddim.cpu().permute(0, 2, 3, 1).numpy()
+
+                    x_checked_image, has_nsfw_concept = check_safety(x_samples_ddim)
+                    x_checked_image=x_samples_ddim
+                    x_checked_image_torch = torch.from_numpy(x_checked_image).permute(0, 3, 1, 2)
+
+                    def un_norm(x):
+                        return (x+1.0)/2.0
+                    def un_norm_clip(x):
+                        x[0,:,:] = x[0,:,:] * 0.26862954 + 0.48145466
+                        x[1,:,:] = x[1,:,:] * 0.26130258 + 0.4578275
+                        x[2,:,:] = x[2,:,:] * 0.27577711 + 0.40821073
+                        return x
+
+                    if not opt.skip_save:
+                        for i,x_sample in enumerate(x_checked_image_torch):
+
+
+                            all_img=[]
+                            all_img.append(un_norm(image_tensor[i]).cpu())
+                            all_img.append(un_norm(inpaint_image[i]).cpu())
+                            ref_img=ref_tensor
+                            ref_img=Resize([opt.H, opt.W])(ref_img)
+                            all_img.append(un_norm_clip(ref_img[i]).cpu())
+                            all_img.append(x_sample)
+                            grid = torch.stack(all_img, 0)
+                            grid = make_grid(grid)
+                            grid = 255. * rearrange(grid, 'c h w -> h w c').cpu().numpy()
+                            img = Image.fromarray(grid.astype(np.uint8))
+                            img = put_watermark(img, wm_encoder)
+                            img.save(os.path.join(grid_path, 'grid-'+filename[:-4]+'_'+str(opt.seed)+'.png'))
+
+
+
+                            x_sample = 255. * rearrange(x_sample.cpu().numpy(), 'c h w -> h w c')
+                            img = Image.fromarray(x_sample.astype(np.uint8))
+                            img = put_watermark(img, wm_encoder)
+                            img.save(os.path.join(result_path, filename[:-4]+'_'+str(opt.seed)+".png"))
+
+                            mask_save=255.*rearrange(un_norm(inpaint_mask[i]).cpu(), 'c h w -> h w c').numpy()
+                            mask_save= cv2.cvtColor(mask_save,cv2.COLOR_GRAY2RGB)
+                            mask_save = Image.fromarray(mask_save.astype(np.uint8))
+                            mask_save.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_mask.png"))
+                            GT_img=255.*rearrange(all_img[0], 'c h w -> h w c').numpy()
+                            GT_img = Image.fromarray(GT_img.astype(np.uint8))
+                            GT_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_GT.png"))
+                            inpaint_img=255.*rearrange(all_img[1], 'c h w -> h w c').numpy()
+                            inpaint_img = Image.fromarray(inpaint_img.astype(np.uint8))
+                            inpaint_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_inpaint.png"))
+                            ref_img=255.*rearrange(all_img[2], 'c h w -> h w c').numpy()
+                            ref_img = Image.fromarray(ref_img.astype(np.uint8))
+                            ref_img.save(os.path.join(sample_path, filename[:-4]+'_'+str(opt.seed)+"_ref.png"))
+
+        print(f"Your samples are ready and waiting for you here: \n{outpath} \n"
+              f" \nEnjoy.")
+    except Exception as e:
+        print("An error occurred during execution:")
+        print(traceback.format_exc())
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"Error executing main: {str(e)}")
+        traceback.print_exc()
+        sys.exit(1)

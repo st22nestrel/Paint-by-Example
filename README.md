@@ -1,6 +1,8 @@
+## Attempt to make paint-by-example work with newer version of pytorch and with pip
+
 # Paint by Example: Exemplar-based Image Editing with Diffusion Models
 ![Teaser](figure/teaser.png)
-### [Paper](https://arxiv.org/abs/2211.13227) | [Huggingface Demo](https://huggingface.co/spaces/Fantasy-Studio/Paint-by-Example) 
+### [Paper](https://arxiv.org/abs/2211.13227) | [Huggingface Demo](https://huggingface.co/spaces/Fantasy-Studio/Paint-by-Example)
 <!-- <br> -->
 [Binxin Yang](https://orcid.org/0000-0003-4110-1986), [Shuyang Gu](http://home.ustc.edu.cn/~gsy777/), [Bo Zhang](https://bo-zhang.me/), [Ting Zhang](https://www.microsoft.com/en-us/research/people/tinzhan/), [Xuejin Chen](http://staff.ustc.edu.cn/~xjchen99/), [Xiaoyan Sun](http://staff.ustc.edu.cn/~xysun720/), [Dong Chen](https://www.microsoft.com/en-us/research/people/doch/) and [Fang Wen](https://www.microsoft.com/en-us/research/people/fangwen/).
 <!-- <br> -->
@@ -31,7 +33,7 @@ We provide the checkpoint ([Google Drive](https://drive.google.com/file/d/15QzaT
 
 ## Testing
 
-To sample from our model, you can use `scripts/inference.py`. For example, 
+To sample from our model, you can use `scripts/inference.py`. For example,
 ```
 python scripts/inference.py \
 --plms --outdir results \
@@ -114,7 +116,7 @@ sh train.sh
 We build a test benchmark for quantitative analysis. Specifically, we manually select 3500 source images from MSCOCO validation set, each image contains only one bounding box. Then we manually retrieve a reference image patch from MSCOCO training set. The reference image usually shares a similar semantic with mask region to ensure the combination is reasonable. We named it as COCO Exemplar-based image Editing benchmark, abbreviated as COCOEE. This test benchmark can be downloaded from [Google Drive](https://drive.google.com/file/d/18wO_wSFF-GPNxWmO1bt6LdjubXcttqtO/view?usp=share_link).
 
 ## Quantitative Results
-By default, we assume that the COCOEE is downloaded and saved to the directory `test_bench`. To generate the results of test bench, you can use `scripts/inference_test_bench.py`. For example, 
+By default, we assume that the COCOEE is downloaded and saved to the directory `test_bench`. To generate the results of test bench, you can use `scripts/inference_test_bench.py`. For example,
 ```
 python scripts/inference_test_bench.py \
 --plms \
